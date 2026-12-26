@@ -87,6 +87,18 @@ class QuadMesh extends Mesh {
 	}
 
 	/**
+	 * The full-screen vertex node, also used when precompiling a quad pass.
+	 *
+	 * @type {Node<vec4>}
+	 * @readonly
+	 */
+	get vertexNode() {
+
+		return _vertexNode;
+
+	}
+
+	/**
 	 * Async version of `render()`.
 	 *
 	 * @async
@@ -113,7 +125,7 @@ class QuadMesh extends Mesh {
 
 		const previousVertexNode = this.material.vertexNode;
 
-		this.material.vertexNode = _vertexNode;
+		this.material.vertexNode = this.vertexNode;
 
 		renderer.render( this, _camera );
 

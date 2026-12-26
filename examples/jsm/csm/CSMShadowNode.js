@@ -511,6 +511,25 @@ class CSMShadowNode extends ShadowBaseNode {
 
 	}
 
+	/**
+	 * Queues the shadow pipelines for each cascade.
+	 *
+	 * @param {NodeBuilder} builder - The node builder.
+	 * @param {Object3D} object - The object being compiled.
+	 * @param {Object3D} targetScene - The scene the object will be added to.
+	 */
+	compileShadow( builder, object, targetScene ) {
+
+		if ( this.camera === null ) this._init( builder );
+
+		for ( const shadowNode of this._shadowNodes ) {
+
+			shadowNode.compileShadow( builder, object, targetScene );
+
+		}
+
+	}
+
 	updateBefore( /*builder*/ ) {
 
 		const light = this.light;

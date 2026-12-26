@@ -190,6 +190,26 @@ class AnalyticLightNode extends LightingNode {
 	}
 
 	/**
+	 * Returns the shadow node, creating it if necessary. A caster can be
+	 * precompiled before any receiving material has been built.
+	 *
+	 * @return {Node} The light's shadow node.
+	 */
+	getShadowNode() {
+
+		if ( this.shadowNode === null ) {
+
+			const customShadowNode = this.light.shadow.shadowNode;
+			this.shadowNode = customShadowNode !== null ? nodeObject( customShadowNode ) : this.setupShadowNode();
+			this.baseColorNode = this.colorNode;
+
+		}
+
+		return this.shadowNode;
+
+	}
+
+	/**
 	 * Setups the shadow for this light. This method is only executed if the light
 	 * cast shadows and the current build object receives shadows. It incorporates
 	 * shadows into the lighting computation.
@@ -206,25 +226,7 @@ class AnalyticLightNode extends LightingNode {
 
 		if ( shadowColorNode === null ) {
 
-			const customShadowNode = this.light.shadow.shadowNode;
-
-			let shadowNode;
-
-			if ( customShadowNode !== null ) {
-
-				shadowNode = nodeObject( customShadowNode );
-
-			} else {
-
-				shadowNode = this.setupShadowNode();
-
-			}
-
-			this.shadowNode = shadowNode;
-
-			this.shadowColorNode = shadowColorNode = this.colorNode.mul( shadowNode );
-
-			this.baseColorNode = this.colorNode;
+			this.shadowColorNode = shadowColorNode = this.colorNode.mul( this.getShadowNode() );
 
 		}
 

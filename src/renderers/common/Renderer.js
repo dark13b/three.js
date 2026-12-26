@@ -46,6 +46,24 @@ const _vector4 = /*@__PURE__*/ new Vector4();
 
 const _shadowSide = { [ FrontSide ]: BackSide, [ BackSide ]: FrontSide, [ DoubleSide ]: DoubleSide };
 
+// Capture the per-object values applied by renderObject() to a shared override.
+
+function getOverrideMaterialState( material ) {
+
+	return {
+		colorNode: material.colorNode,
+		depthNode: material.depthNode,
+		positionNode: material.positionNode,
+		_alphaTest: material.alphaTest,
+		alphaMap: material.alphaMap,
+		displacementMap: material.displacementMap,
+		displacementScale: material.displacementScale,
+		displacementBias: material.displacementBias,
+		transparent: material.transparent
+	};
+
+}
+
 // The maximum number of pipelines an async compilation creates at the same time.
 // Too many pipelines in flight stall the rendering of new frames.
 const _maxCompilingPipelines = 16;
@@ -1228,6 +1246,27 @@ class Renderer {
 			if ( this.opaque === true && opaqueObjects.length > 0 ) this._renderObjects( opaqueObjects, camera, sceneRef, lightsNode );
 			if ( this.transparent === true && transparentObjects.length > 0 ) this._renderTransparents( transparentObjects, transparentDoublePassObjects, camera, sceneRef, lightsNode );
 
+			// Collect shadow passes once per light, including when compiling just a new caster.
+
+			if ( this.shadowMap.enabled && lightsNode.getLights().some( light => light.castShadow ) ) {
+
+				const builder = this.backend.createNodeBuilder( null, this );
+				builder.scene = sceneRef;
+				builder.camera = camera;
+				builder.context.materialLightings = [];
+
+				for ( const lightNode of new Set( lightsNode.getLightNodes( builder ) ) ) {
+
+					if ( lightNode.isAnalyticLightNode && lightNode.light.castShadow ) {
+
+						lightNode.getShadowNode().compileShadow?.( builder, scene, targetScene );
+
+					}
+
+				}
+
+			}
+
 		} finally {
 
 			this._finishPreCompile();
@@ -1326,6 +1365,72 @@ class Renderer {
 	}
 
 	/**
+	 * Queues a shadow map or blur pass without starting a render pass.
+	 *
+	 * @private
+	 * @param {Object3D} object - The object being compiled.
+	 * @param {?Object3D} targetScene - The scene the object will be added to, or null for a blur pass.
+	 * @param {Camera} camera - The pass camera.
+	 * @param {RenderTarget} renderTarget - The shadow or blur target.
+	 * @param {NodeMaterial} material - The shadow override or blur material.
+	 */
+	_compileShadowPass( object, targetScene, camera, renderTarget, material ) {
+
+		this.setRenderTarget( renderTarget );
+		this.setMRT( null );
+
+		const renderContext = this._renderContexts.get( renderTarget, null, this._callDepth + 1, camera );
+		this._currentRenderContext = renderContext;
+
+		this._textures.updateRenderTarget( renderTarget );
+
+		if ( ! renderContext.clippingContext ) renderContext.clippingContext = new ClippingContext();
+
+		if ( targetScene === null ) {
+
+			this._createObjectPipeline( object, material, _scene, camera, this.lighting.getNode( object ), null, renderContext.clippingContext, null );
+			return;
+
+		}
+
+		const scene = targetScene.isScene ? targetScene : _scene;
+		const overrideMaterial = scene.overrideMaterial;
+
+		this.lighting.beginRender( scene );
+
+		try {
+
+			scene.overrideMaterial = material;
+			renderContext.clippingContext.updateGlobal( scene, camera );
+
+			// All cube faces share a pipeline. Collect casters once, independent of
+			// the current shadow frustum or the main camera's view.
+
+			const pipeline = new StandardDrawingPipeline();
+			pipeline.renderer = this;
+			pipeline.isCulled = object => ! object.castShadow && ! ( object.receiveShadow && this.shadowMap.type === VSMShadowMap );
+			pipeline.begin( camera, renderContext );
+
+			const renderList = this._renderLists.get( scene, camera, this.lighting );
+			renderList.begin();
+
+			pipeline.project( object, camera, 0, renderList, renderContext.clippingContext );
+
+			renderList.finish();
+
+			this._renderObjects( renderList.opaque, camera, scene, renderList.lightsNode );
+			this._renderTransparents( renderList.transparent, renderList.transparentDoublePass, camera, scene, renderList.lightsNode );
+
+		} finally {
+
+			scene.overrideMaterial = overrideMaterial;
+			this.lighting.finishRender( scene );
+
+		}
+
+	}
+
+	/**
 	 * Returns the renderer state a precompilation depends on.
 	 *
 	 * @private
@@ -1375,11 +1480,41 @@ class Renderer {
 
 		if ( item !== null ) {
 
+			// Targets with matching attachment formats share a render context, e.g.
+			// both VSM passes. Select the attachments belonging to this work item.
+
+			if ( renderTarget !== null ) {
+
+				const data = this._textures.get( renderTarget );
+
+				renderContext.renderTarget = renderTarget;
+				renderContext.textures = data.textures;
+				renderContext.depthTexture = data.depthTexture;
+				renderContext.depth = data.depth;
+				renderContext.stencil = data.stencil;
+				renderContext.activeCubeFace = activeCubeFace;
+				renderContext.activeMipmapLevel = activeMipmapLevel;
+
+			}
+
 			// apply the material side the work item was queued with since the renderer changes the side
 			// temporarily, e.g. for the back and front pass of double-sided transparent materials
 
 			precompilationState.materialSide = item.material.side;
 			item.material.side = item.side;
+
+			precompilationState.previousSourceMaterial = this._currentSourceMaterial;
+			this._currentSourceMaterial = item.sourceMaterial;
+
+			if ( item.overrideState !== null ) {
+
+				// NodeManager must see the override to bypass the per-version program cache.
+				precompilationState.previousOverrideMaterial = item.scene.overrideMaterial;
+				item.scene.overrideMaterial = item.material;
+				precompilationState.previousOverrideState = getOverrideMaterialState( item.material );
+				Object.assign( item.material, item.overrideState );
+
+			}
 
 		}
 
@@ -1406,7 +1541,21 @@ class Renderer {
 		this.setMRT( precompilationState.previousMRT );
 		this.contextNode = precompilationState.previousContextNode;
 
-		if ( precompilationState.item !== null ) precompilationState.item.material.side = precompilationState.materialSide;
+		const { item } = precompilationState;
+
+		if ( item !== null ) {
+
+			item.material.side = precompilationState.materialSide;
+			this._currentSourceMaterial = precompilationState.previousSourceMaterial;
+
+			if ( item.overrideState !== null ) {
+
+				item.scene.overrideMaterial = precompilationState.previousOverrideMaterial;
+				Object.assign( item.material, precompilationState.previousOverrideState );
+
+			}
+
+		}
 
 		this._currentRenderContext = precompilationState.previousRenderContext;
 		this._currentRenderObjectFunction = precompilationState.previousRenderObjectFunction;
@@ -4129,6 +4278,9 @@ class Renderer {
 		let materialDisplacementMap;
 		let materialDisplacementScale;
 		let materialDisplacementBias;
+		let materialAlphaTest;
+		let materialAlphaMap;
+		let materialTransparent;
 
 		const previousSourceMaterial = this._currentSourceMaterial;
 
@@ -4154,6 +4306,9 @@ class Renderer {
 			materialDisplacementMap = overrideMaterial.displacementMap;
 			materialDisplacementScale = overrideMaterial.displacementScale;
 			materialDisplacementBias = overrideMaterial.displacementBias;
+			materialAlphaTest = overrideMaterial.alphaTest;
+			materialAlphaMap = overrideMaterial.alphaMap;
+			materialTransparent = overrideMaterial.transparent;
 
 			if ( material.positionNode && material.positionNode.isNode ) {
 
@@ -4225,6 +4380,9 @@ class Renderer {
 			scene.overrideMaterial.displacementMap = materialDisplacementMap;
 			scene.overrideMaterial.displacementScale = materialDisplacementScale;
 			scene.overrideMaterial.displacementBias = materialDisplacementBias;
+			scene.overrideMaterial._alphaTest = materialAlphaTest;
+			scene.overrideMaterial.alphaMap = materialAlphaMap;
+			scene.overrideMaterial.transparent = materialTransparent;
 
 		}
 
@@ -4346,6 +4504,8 @@ class Renderer {
 			object,
 			material,
 			side: material.side,
+			sourceMaterial: this._currentSourceMaterial,
+			overrideState: this._currentSourceMaterial !== null ? getOverrideMaterialState( material ) : null,
 			scene,
 			camera,
 			lightsNode,

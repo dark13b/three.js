@@ -363,16 +363,14 @@ class ShadowNode extends ShadowBaseNode {
 	}
 
 	/**
-	 * Setups the shadow output node.
+	 * Prepares the shadow map and blur passes independently of the receiver shader.
 	 *
-	 * @param {NodeBuilder} builder - A reference to the current node builder.
-	 * @return {Node<vec3>} The shadow output node.
+	 * @param {NodeBuilder} builder - The node builder.
 	 */
-	setupShadow( builder ) {
+	setupShadowMap( builder ) {
 
 		const { renderer, camera } = builder;
-
-		const { light, shadow } = this;
+		const { shadow } = this;
 
 		const { depthTexture, shadowMap } = this.setupRenderTarget( shadow, builder );
 
@@ -454,16 +452,40 @@ class ShadowNode extends ShadowBaseNode {
 			let material = this.vsmMaterialVertical || ( this.vsmMaterialVertical = new NodeMaterial() );
 			material.contextNode = sharedContext;
 			material.fragmentNode = VSMPassVertical( { samples, radius, size, shadowPass: shadowPassVertical, depthLayer: this.depthLayer } );
+			material.vertexNode = _quadMesh.vertexNode;
 			material.name = 'VSMVertical';
 
 			material = this.vsmMaterialHorizontal || ( this.vsmMaterialHorizontal = new NodeMaterial() );
 			material.contextNode = sharedContext;
 			material.fragmentNode = VSMPassHorizontal( { samples, radius, size, shadowPass: shadowPassHorizontal, depthLayer: this.depthLayer } );
+			material.vertexNode = _quadMesh.vertexNode;
 			material.name = 'VSMHorizontal';
 
 		}
 
-		//
+		this.shadowMap = shadowMap;
+		shadow.map = shadowMap;
+		shadow.needsUpdate = true;
+
+	}
+
+	/**
+	 * Sets up the shadow output node.
+	 *
+	 * @param {NodeBuilder} builder - A reference to the current node builder.
+	 * @return {Node<vec3>} The shadow output node.
+	 */
+	setupShadow( builder ) {
+
+		const { renderer } = builder;
+
+		const { light, shadow } = this;
+
+		if ( this.shadowMap === null ) this.setupShadowMap( builder );
+
+		const { shadowMap } = this;
+		const { depthTexture } = shadowMap;
+		const shadowMapType = renderer.shadowMap.type;
 
 		const shadowIntensity = reference( 'intensity', 'float', shadow ).setGroup( renderGroup );
 		const normalBias = reference( 'normalBias', 'float', shadow ).setGroup( renderGroup );
@@ -542,10 +564,6 @@ class ShadowNode extends ShadowBaseNode {
 
 		}
 
-		this.shadowMap = shadowMap;
-		this.shadow.map = shadowMap;
-		this.shadow.needsUpdate = true;
-
 		// Shadow Output + Inspector
 
 		const inspectName = `${ this.light.type } Shadow / ${ this.light.name || 'ID ' + this.light.id }`;
@@ -604,6 +622,29 @@ class ShadowNode extends ShadowBaseNode {
 	}
 
 	/**
+	 * Invalidates the shadow resources when the shadow configuration changes.
+	 *
+	 * @private
+	 * @param {Renderer} renderer - The renderer.
+	 */
+	_checkShadowMap( renderer ) {
+
+		const { type, transmitted } = renderer.shadowMap;
+		const { filterNode } = this.shadow;
+
+		if ( this._currentShadowType !== type || this._currentTransmitted !== transmitted || this._currentFilterNode !== filterNode ) {
+
+			this._reset();
+			this._node = null;
+			this._currentShadowType = type;
+			this._currentTransmitted = transmitted;
+			this._currentFilterNode = filterNode;
+
+		}
+
+	}
+
+	/**
 	 * The implementation performs the setup of the output node. An output is only
 	 * produces if shadow mapping is globally enabled in the renderer.
 	 *
@@ -616,16 +657,7 @@ class ShadowNode extends ShadowBaseNode {
 
 		return Fn( () => {
 
-			const currentShadowType = builder.renderer.shadowMap.type;
-			const currentTransmitted = builder.renderer.shadowMap.transmitted;
-			const currentFilterNode = this.shadow.filterNode;
-
-			if ( this._currentShadowType !== currentShadowType || this._currentTransmitted !== currentTransmitted || this._currentFilterNode !== currentFilterNode ) {
-
-				this._reset();
-				this._node = null;
-
-			}
+			this._checkShadowMap( builder.renderer );
 
 			let node = this._node;
 
@@ -634,9 +666,6 @@ class ShadowNode extends ShadowBaseNode {
 			if ( node === null ) {
 
 				this._node = node = this.setupShadow( builder );
-				this._currentShadowType = currentShadowType;
-				this._currentTransmitted = currentTransmitted;
-				this._currentFilterNode = currentFilterNode;
 
 			}
 
@@ -649,6 +678,46 @@ class ShadowNode extends ShadowBaseNode {
 			return node;
 
 		} )();
+
+	}
+
+	/**
+	 * Queues the shadow and optional blur pipelines without updating the shadow.
+	 *
+	 * @param {NodeBuilder} builder - The node builder.
+	 * @param {Object3D} object - The object being compiled.
+	 * @param {Object3D} targetScene - The scene the object will be added to.
+	 */
+	compileShadow( builder, object, targetScene ) {
+
+		const { renderer, camera } = builder;
+		const { shadow } = this;
+
+		this._checkShadowMap( renderer );
+
+		if ( this.shadowMap === null ) this.setupShadowMap( builder );
+
+		const layers = shadow.camera.layers;
+		const mask = layers.mask;
+
+		try {
+
+			if ( ( mask & 0xFFFFFFFE ) === 0 ) layers.mask = camera.layers.mask;
+
+			renderer._compileShadowPass( object, targetScene, shadow.camera, this.shadowMap, this.getShadowMaterial() );
+
+		} finally {
+
+			layers.mask = mask;
+
+		}
+
+		if ( this.vsmMaterialVertical !== null ) {
+
+			renderer._compileShadowPass( _quadMesh, null, _quadMesh.camera, this.vsmShadowMapVertical, this.vsmMaterialVertical );
+			renderer._compileShadowPass( _quadMesh, null, _quadMesh.camera, this.vsmShadowMapHorizontal, this.vsmMaterialHorizontal );
+
+		}
 
 	}
 

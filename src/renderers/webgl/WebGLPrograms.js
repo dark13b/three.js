@@ -1,4 +1,5 @@
-import { BackSide, DoubleSide, ObjectSpaceNormalMap, TangentSpaceNormalMap, NoToneMapping, NormalBlending, SRGBTransfer, RGFormat, RG11_EAC_Format, RED_GREEN_RGTC2_Format } from '../../constants.js';
+import { BackSide, DoubleSide, ObjectSpaceNormalMap, TangentSpaceNormalMap, NoToneMapping, NormalBlending, SRGBTransfer, RGFormat, RG11_EAC_Format, RED_GREEN_RGTC2_Format, BasicShadowMap } from '../../constants.js';
+import { Material } from '../../materials/Material.js';
 import { Layers } from '../../core/Layers.js';
 import { WebGLProgram } from './WebGLProgram.js';
 import { WebGLShaderCache } from './WebGLShaderCache.js';
@@ -13,6 +14,57 @@ function isPackedRGFormat( format ) {
 
 }
 
+const shaderIDs = {
+	MeshDepthMaterial: 'depth',
+	MeshDistanceMaterial: 'distance',
+	MeshNormalMaterial: 'normal',
+	MeshBasicMaterial: 'basic',
+	MeshLambertMaterial: 'lambert',
+	MeshPhongMaterial: 'phong',
+	MeshToonMaterial: 'toon',
+	MeshStandardMaterial: 'physical',
+	MeshPhysicalMaterial: 'physical',
+	MeshMatcapMaterial: 'matcap',
+	LineBasicMaterial: 'basic',
+	LineDashedMaterial: 'dashed',
+	PointsMaterial: 'points',
+	ShadowMaterial: 'shadow',
+	SpriteMaterial: 'sprite'
+};
+
+const defaultOnBeforeCompile = Material.prototype.onBeforeCompile;
+
+function materialNeedsLights( material ) {
+
+	return material.isMeshLambertMaterial || material.isMeshToonMaterial || material.isMeshPhongMaterial ||
+		material.isMeshStandardMaterial || material.isShadowMaterial ||
+		( material.isShaderMaterial && material.lights === true );
+
+}
+
+function materialUsesCustomShader( material ) {
+
+	return shaderIDs[ material.type ] === undefined ||
+		( typeof material.onBeforeCompile === 'function' && material.onBeforeCompile !== defaultOnBeforeCompile );
+
+}
+
+function materialUsesLightParameters( material ) {
+
+	return materialUsesCustomShader( material ) || materialNeedsLights( material ) === true;
+
+}
+
+function countLightProbeGrids( grids ) {
+
+	let count = 0;
+
+	for ( const grid of grids ) if ( grid.texture !== null ) count ++;
+
+	return count;
+
+}
+
 function WebGLPrograms( renderer, environments, extensions, capabilities, bindingStates, clipping ) {
 
 	const _programLayers = new Layers();
@@ -22,24 +74,6 @@ function WebGLPrograms( renderer, environments, extensions, capabilities, bindin
 	const programsMap = new Map();
 
 	const logarithmicDepthBuffer = capabilities.logarithmicDepthBuffer;
-
-	const shaderIDs = {
-		MeshDepthMaterial: 'depth',
-		MeshDistanceMaterial: 'distance',
-		MeshNormalMaterial: 'normal',
-		MeshBasicMaterial: 'basic',
-		MeshLambertMaterial: 'lambert',
-		MeshPhongMaterial: 'phong',
-		MeshToonMaterial: 'toon',
-		MeshStandardMaterial: 'physical',
-		MeshPhysicalMaterial: 'physical',
-		MeshMatcapMaterial: 'matcap',
-		LineBasicMaterial: 'basic',
-		LineDashedMaterial: 'dashed',
-		PointsMaterial: 'points',
-		ShadowMaterial: 'shadow',
-		SpriteMaterial: 'sprite'
-	};
 
 	function getChannel( value ) {
 
@@ -53,14 +87,17 @@ function WebGLPrograms( renderer, environments, extensions, capabilities, bindin
 
 	function getParameters( material, lights, shadows, scene, object, lightProbeGrids ) {
 
-		const fog = scene.fog;
+		const shaderID = shaderIDs[ material.type ];
+		const isCustomShader = materialUsesCustomShader( material );
+		const useLightParameters = isCustomShader || materialNeedsLights( material ) === true;
+
+		const useFog = material.fog === true;
+		const fog = ( isCustomShader || useFog ) ? scene.fog : null;
 		const geometry = object.geometry;
 		const environment = ( material.isMeshStandardMaterial || material.isMeshLambertMaterial || material.isMeshPhongMaterial ) ? scene.environment : null;
 
 		const usePMREM = material.isMeshStandardMaterial || ( material.isMeshLambertMaterial && ! material.envMap ) || ( material.isMeshPhongMaterial && ! material.envMap );
 		const envMap = environments.get( material.envMap || environment, usePMREM );
-
-		const shaderID = shaderIDs[ material.type ];
 
 		// heuristics to create shader parameters according to lights in the scene
 		// (not to blow over maxLights budget)
@@ -322,7 +359,7 @@ function WebGLPrograms( renderer, environments, extensions, capabilities, bindin
 			pointsUvs: object.isPoints === true && !! geometry.attributes.uv && ( HAS_MAP || HAS_ALPHAMAP ),
 
 			fog: !! fog,
-			useFog: material.fog === true,
+			useFog: useFog,
 			fogExp2: ( !! fog && fog.isFogExp2 ),
 
 			flatShading: material.wireframe === false && (
@@ -346,29 +383,29 @@ function WebGLPrograms( renderer, environments, extensions, capabilities, bindin
 			morphTargetsCount: morphTargetsCount,
 			morphTextureStride: morphTextureStride,
 
-			numSunLights: lights.sun.length,
-			numDirLights: lights.directional.length,
-			numPointLights: lights.point.length,
-			numSpotLights: lights.spot.length,
-			numSpotLightMaps: lights.spotLightMap.length,
-			numRectAreaLights: lights.rectArea.length,
-			numHemiLights: lights.hemi.length,
+			numSunLights: useLightParameters ? lights.sun.length : 0,
+			numDirLights: useLightParameters ? lights.directional.length : 0,
+			numPointLights: useLightParameters ? lights.point.length : 0,
+			numSpotLights: useLightParameters ? lights.spot.length : 0,
+			numSpotLightMaps: useLightParameters ? lights.spotLightMap.length : 0,
+			numRectAreaLights: useLightParameters ? lights.rectArea.length : 0,
+			numHemiLights: useLightParameters ? lights.hemi.length : 0,
 
-			numSunLightShadows: lights.sunShadowMap.length,
-			numDirLightShadows: lights.directionalShadowMap.length,
-			numPointLightShadows: lights.pointShadowMap.length,
-			numSpotLightShadows: lights.spotShadowMap.length,
-			numSpotLightShadowsWithMaps: lights.numSpotLightShadowsWithMaps,
+			numSunLightShadows: useLightParameters ? lights.sunShadowMap.length : 0,
+			numDirLightShadows: useLightParameters ? lights.directionalShadowMap.length : 0,
+			numPointLightShadows: useLightParameters ? lights.pointShadowMap.length : 0,
+			numSpotLightShadows: useLightParameters ? lights.spotShadowMap.length : 0,
+			numSpotLightShadowsWithMaps: useLightParameters ? lights.numSpotLightShadowsWithMaps : 0,
 
-			numLightProbeGrids: lightProbeGrids.filter( grid => grid.texture !== null ).length,
+			numLightProbeGrids: useLightParameters ? countLightProbeGrids( lightProbeGrids ) : 0,
 
 			numClippingPlanes: clipping.numPlanes,
 			numClipIntersection: clipping.numIntersection,
 
 			dithering: material.dithering,
 
-			shadowMapEnabled: renderer.shadowMap.enabled && shadows.length > 0,
-			shadowMapType: renderer.shadowMap.type,
+			shadowMapEnabled: useLightParameters && renderer.shadowMap.enabled && shadows.length > 0,
+			shadowMapType: useLightParameters ? renderer.shadowMap.type : BasicShadowMap,
 
 			toneMapping: toneMapping,
 
@@ -701,4 +738,4 @@ function WebGLPrograms( renderer, environments, extensions, capabilities, bindin
 
 }
 
-export { WebGLPrograms };
+export { WebGLPrograms, materialNeedsLights, materialUsesLightParameters, countLightProbeGrids };

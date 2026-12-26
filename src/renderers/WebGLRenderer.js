@@ -39,7 +39,7 @@ import { WebGLInfo } from './webgl/WebGLInfo.js';
 import { WebGLMorphtargets } from './webgl/WebGLMorphtargets.js';
 import { WebGLObjects } from './webgl/WebGLObjects.js';
 import { WebGLOutput } from './webgl/WebGLOutput.js';
-import { WebGLPrograms } from './webgl/WebGLPrograms.js';
+import { WebGLPrograms, materialNeedsLights, materialUsesLightParameters, countLightProbeGrids } from './webgl/WebGLPrograms.js';
 import { WebGLProperties } from './webgl/WebGLProperties.js';
 import { WebGLRenderLists } from './webgl/WebGLRenderLists.js';
 import { WebGLRenderStates } from './webgl/WebGLRenderStates.js';
@@ -2208,16 +2208,6 @@ class WebGLRenderer {
 
 		}
 
-		function countLightProbeGrids( grids ) {
-
-			let count = 0;
-
-			for ( const grid of grids ) if ( grid.texture !== null ) count ++;
-
-			return count;
-
-		}
-
 		function getProgram( material, scene, object ) {
 
 			if ( scene.isScene !== true ) scene = _emptyScene; // scene could be a Mesh, Line, Points, ...
@@ -2231,6 +2221,8 @@ class WebGLRenderer {
 
 			const parameters = programCache.getParameters( material, lights.state, shadowsArray, scene, object, currentRenderState.state.lightProbeGridArray );
 			const programCacheKey = programCache.getProgramCacheKey( parameters );
+			const useLightParameters = materialUsesLightParameters( material );
+			const numLightProbeGrids = parameters.numLightProbeGrids;
 
 			let programs = materialProperties.programs;
 
@@ -2264,6 +2256,8 @@ class WebGLRenderer {
 				if ( materialProperties.currentProgram === program && materialProperties.lightsStateVersion === lightsStateVersion ) {
 
 					updateCommonMaterialProperties( material, parameters );
+					materialProperties.useLightParameters = useLightParameters;
+					materialProperties.numLightProbeGrids = numLightProbeGrids;
 
 					return program;
 
@@ -2332,7 +2326,8 @@ class WebGLRenderer {
 
 			}
 
-			materialProperties.numLightProbeGrids = countLightProbeGrids( currentRenderState.state.lightProbeGridArray );
+			materialProperties.useLightParameters = useLightParameters;
+			materialProperties.numLightProbeGrids = numLightProbeGrids;
 
 			materialProperties.currentProgram = program;
 			materialProperties.uniformsList = null;
@@ -2553,7 +2548,7 @@ class WebGLRenderer {
 
 					needsProgramChange = true;
 
-				} else if ( materialProperties.numLightProbeGrids !== countLightProbeGrids( currentRenderState.state.lightProbeGridArray ) ) {
+				} else if ( materialProperties.useLightParameters && materialProperties.numLightProbeGrids !== countLightProbeGrids( currentRenderState.state.lightProbeGridArray ) ) {
 
 					needsProgramChange = true;
 
@@ -2886,14 +2881,6 @@ class WebGLRenderer {
 			uniforms.spotLightShadows.needsUpdate = value;
 			uniforms.rectAreaLights.needsUpdate = value;
 			uniforms.hemisphereLights.needsUpdate = value;
-
-		}
-
-		function materialNeedsLights( material ) {
-
-			return material.isMeshLambertMaterial || material.isMeshToonMaterial || material.isMeshPhongMaterial ||
-				material.isMeshStandardMaterial || material.isShadowMaterial ||
-				( material.isShaderMaterial && material.lights === true );
 
 		}
 

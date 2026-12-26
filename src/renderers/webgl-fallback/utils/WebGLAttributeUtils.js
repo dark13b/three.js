@@ -418,23 +418,7 @@ class WebGLAttributeUtils {
 
 		} else if ( target.isReadbackBuffer ) {
 
-			if ( target._mapped === true ) {
-
-				throw new Error( 'THREE.WebGPURenderer: ReadbackBuffer must be released before being used again.' );
-
-			}
-
-			const releaseCallback = () => {
-
-				target.buffer = null;
-				target._mapped = false;
-				target.removeEventListener( 'release', releaseCallback );
-				target.removeEventListener( 'dispose', releaseCallback );
-
-			};
-
-			target.addEventListener( 'release', releaseCallback );
-			target.addEventListener( 'dispose', releaseCallback );
+			backend.acquireReadbackBuffer( target, byteLength );
 
 			// WebGL has no concept of a "mapped" data buffer so we create a new buffer, instead.
 			dstBuffer = new Uint8Array( new ArrayBuffer( byteLength ) );

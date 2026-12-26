@@ -1357,7 +1357,7 @@ class WebGLTextureUtils {
 	}
 
 	/**
-	 * Returns texture data as a typed array.
+	 * Reads pixel data from a texture.
 	 *
 	 * @async
 	 * @param {Texture} texture - The texture to copy.
@@ -1366,14 +1366,19 @@ class WebGLTextureUtils {
 	 * @param {number} width - The width of the copy.
 	 * @param {number} height - The height of the copy.
 	 * @param {number} faceIndex - The cube face, depth slice or array layer index.
-	 * @return {Promise<TypedArray>} A Promise that resolves with a typed array when the copy operation has finished.
+	 * @param {?(ReadbackBuffer|TypedArray)} [target=null] - The destination for the pixel data.
+	 * @return {Promise<TypedArray|ReadbackBuffer>} The supplied target or a new typed array.
 	 */
-	async copyTextureToBuffer( texture, x, y, width, height, faceIndex ) {
+	async copyTextureToBuffer( texture, x, y, width, height, faceIndex, target = null ) {
 
 		const { backend, gl } = this;
 
 		const { textureGPU, glFormat, glType } = this.backend.get( texture );
 
+		const typedArrayType = this._getTypedArrayType( glType );
+		const byteLength = width * height * this._getBytesPerTexel( glType, glFormat );
+		const readbackInfo = target?.isReadbackBuffer ? backend.acquireReadbackBuffer( target, byteLength ) : null;
+		const pixels = backend.getPixelBuffer( target, byteLength );
 		const fb = gl.createFramebuffer();
 
 		backend.state.bindFramebuffer( gl.READ_FRAMEBUFFER, fb );
@@ -1384,41 +1389,75 @@ class WebGLTextureUtils {
 
 		} else {
 
-			const target = texture.isCubeTexture ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + faceIndex : gl.TEXTURE_2D;
+			const textureTarget = texture.isCubeTexture ? gl.TEXTURE_CUBE_MAP_POSITIVE_X + faceIndex : gl.TEXTURE_2D;
 
-			gl.framebufferTexture2D( gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, target, textureGPU, 0 );
+			gl.framebufferTexture2D( gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, textureTarget, textureGPU, 0 );
 
 		}
 
-		const typedArrayType = this._getTypedArrayType( glType );
-		const bytesPerTexel = this._getBytesPerTexel( glType, glFormat );
-
-		const elementCount = width * height;
-		const byteLength = elementCount * bytesPerTexel;
-
-		const buffer = gl.createBuffer();
+		const buffer = readbackInfo?.readBufferGPU ?? gl.createBuffer();
 
 		backend.state.pixelStorei( gl.PACK_ALIGNMENT, 1 );
 
 		gl.bindBuffer( gl.PIXEL_PACK_BUFFER, buffer );
-		gl.bufferData( gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ );
+
+		if ( readbackInfo === null ) {
+
+			gl.bufferData( gl.PIXEL_PACK_BUFFER, byteLength, gl.STREAM_READ );
+
+		} else if ( readbackInfo.readBufferGPU === undefined ) {
+
+			gl.bufferData( gl.PIXEL_PACK_BUFFER, target.maxByteLength, gl.DYNAMIC_READ );
+			readbackInfo.readBufferGPU = buffer;
+			readbackInfo.onDispose = () => gl.deleteBuffer( buffer );
+
+			// Invalidate a pending read before the PBO is reused or deleted.
+			readbackInfo.onRelease = () => {
+
+				readbackInfo.pending = null;
+
+			};
+
+		}
+
 		gl.readPixels( x, y, width, height, glFormat, glType, 0 );
 		gl.bindBuffer( gl.PIXEL_PACK_BUFFER, null );
 
-		await backend.utils._clientWaitAsync();
-
-		const dstBuffer = new typedArrayType( byteLength / typedArrayType.BYTES_PER_ELEMENT );
-
-		gl.bindBuffer( gl.PIXEL_PACK_BUFFER, buffer );
-		gl.getBufferSubData( gl.PIXEL_PACK_BUFFER, 0, dstBuffer );
-		gl.bindBuffer( gl.PIXEL_PACK_BUFFER, null );
-
 		backend.state.bindFramebuffer( gl.READ_FRAMEBUFFER, null );
-
-		gl.deleteBuffer( buffer );
 		gl.deleteFramebuffer( fb );
 
-		return dstBuffer;
+		const pending = backend.utils._clientWaitAsync();
+
+		if ( readbackInfo !== null ) readbackInfo.pending = pending;
+
+		try {
+
+			await pending;
+
+			if ( readbackInfo !== null && readbackInfo.pending !== pending ) {
+
+				throw new Error( 'THREE.WebGPURenderer: ReadbackBuffer was released before the read completed.' );
+
+			}
+
+			gl.bindBuffer( gl.PIXEL_PACK_BUFFER, buffer );
+			gl.getBufferSubData( gl.PIXEL_PACK_BUFFER, 0, pixels );
+			gl.bindBuffer( gl.PIXEL_PACK_BUFFER, null );
+
+			if ( readbackInfo !== null ) {
+
+				target.buffer = pixels.buffer;
+				return target;
+
+			}
+
+			return target ?? new typedArrayType( pixels.buffer );
+
+		} finally {
+
+			if ( readbackInfo === null ) gl.deleteBuffer( buffer );
+
+		}
 
 	}
 

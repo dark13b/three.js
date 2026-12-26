@@ -2639,7 +2639,43 @@ class WebGPUBackend extends Backend {
 	}
 
 	/**
-	 * Returns texture data as a typed array.
+	 * Gets a reusable readback buffer or creates a temporary one for a single copy.
+	 *
+	 * @param {?ReadbackBuffer} target - The reusable readback buffer, if any.
+	 * @param {number} byteLength - The number of bytes to copy.
+	 * @param {string} name - The name of the source resource.
+	 * @return {GPUBuffer} The GPU buffer to copy into.
+	 */
+	getReadbackBuffer( target, byteLength, name ) {
+
+		const readbackInfo = target !== null ? this.acquireReadbackBuffer( target, byteLength ) : null;
+
+		if ( readbackInfo !== null && readbackInfo.readBufferGPU !== undefined ) return readbackInfo.readBufferGPU;
+
+		const size = target !== null ? target.maxByteLength : byteLength;
+
+		_bufferDescriptor.label = `${ target !== null ? target.name : name }_readback`;
+		_bufferDescriptor.size = Math.ceil( size / 4 ) * 4;
+		_bufferDescriptor.usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
+
+		const buffer = this.device.createBuffer( _bufferDescriptor );
+
+		_bufferDescriptor.reset();
+
+		if ( readbackInfo !== null ) {
+
+			readbackInfo.readBufferGPU = buffer;
+			readbackInfo.onRelease = () => buffer.unmap();
+			readbackInfo.onDispose = () => buffer.destroy();
+
+		}
+
+		return buffer;
+
+	}
+
+	/**
+	 * Reads pixel data from a texture.
 	 *
 	 * @async
 	 * @param {Texture} texture - The texture to copy.
@@ -2648,11 +2684,12 @@ class WebGPUBackend extends Backend {
 	 * @param {number} width - The width of the copy.
 	 * @param {number} height - The height of the copy.
 	 * @param {number} faceIndex - The cube face, depth slice or array layer index.
-	 * @return {Promise<TypedArray>} A Promise that resolves with a typed array when the copy operation has finished.
+	 * @param {?(ReadbackBuffer|TypedArray)} [target=null] - The destination for the pixel data.
+	 * @return {Promise<TypedArray|ReadbackBuffer>} The supplied target or a new typed array.
 	 */
-	async copyTextureToBuffer( texture, x, y, width, height, faceIndex ) {
+	async copyTextureToBuffer( texture, x, y, width, height, faceIndex, target = null ) {
 
-		return this.textureUtils.copyTextureToBuffer( texture, x, y, width, height, faceIndex );
+		return this.textureUtils.copyTextureToBuffer( texture, x, y, width, height, faceIndex, target );
 
 	}
 

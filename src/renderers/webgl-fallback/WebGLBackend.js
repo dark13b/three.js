@@ -1431,7 +1431,7 @@ class WebGLBackend extends Backend {
 	}
 
 	/**
-	 * Returns texture data as a typed array.
+	 * Reads pixel data from a texture.
 	 *
 	 * @async
 	 * @param {Texture} texture - The texture to copy.
@@ -1440,11 +1440,12 @@ class WebGLBackend extends Backend {
 	 * @param {number} width - The width of the copy.
 	 * @param {number} height - The height of the copy.
 	 * @param {number} faceIndex - The cube face, depth slice or array layer index.
-	 * @return {Promise<TypedArray>} A Promise that resolves with a typed array when the copy operation has finished.
+	 * @param {?(ReadbackBuffer|TypedArray)} [target=null] - The destination for the pixel data.
+	 * @return {Promise<TypedArray|ReadbackBuffer>} The supplied target or a new typed array.
 	 */
-	async copyTextureToBuffer( texture, x, y, width, height, faceIndex ) {
+	async copyTextureToBuffer( texture, x, y, width, height, faceIndex, target = null ) {
 
-		return this.textureUtils.copyTextureToBuffer( texture, x, y, width, height, faceIndex );
+		return this.textureUtils.copyTextureToBuffer( texture, x, y, width, height, faceIndex, target );
 
 	}
 

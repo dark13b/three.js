@@ -5,7 +5,6 @@ import { ColorManagement } from '../../../math/ColorManagement.js';
 
 import WebGPUTexturePassUtils from './WebGPUTexturePassUtils.js';
 import { submit } from './WebGPUUtils.js';
-import GPUBufferDescriptor from '../descriptors/GPUBufferDescriptor.js';
 import GPUCommandEncoderDescriptor from '../descriptors/GPUCommandEncoderDescriptor.js';
 import GPUSamplerDescriptor from '../descriptors/GPUSamplerDescriptor.js';
 import GPUTexelCopyTextureInfo from '../descriptors/GPUTexelCopyTextureInfo.js';
@@ -16,7 +15,6 @@ import GPUCopyExternalImageDestInfo from '../descriptors/GPUCopyExternalImageDes
 import GPUTextureDescriptor from '../descriptors/GPUTextureDescriptor.js';
 import GPUExtent3D from '../descriptors/GPUExtent3D.js';
 
-const _bufferDescriptor = new GPUBufferDescriptor();
 const _commandEncoderDescriptor = new GPUCommandEncoderDescriptor();
 const _samplerDescriptor = new GPUSamplerDescriptor();
 const _texelCopyTextureInfo = new GPUTexelCopyTextureInfo();
@@ -790,7 +788,7 @@ class WebGPUTextureUtils {
 	}
 
 	/**
-	 * Returns texture data as a typed array.
+	 * Reads pixel data from a texture.
 	 *
 	 * @async
 	 * @param {Texture} texture - The texture to copy.
@@ -799,9 +797,10 @@ class WebGPUTextureUtils {
 	 * @param {number} width - The width of the copy.
 	 * @param {number} height - The height of the copy.
 	 * @param {number} faceIndex - The cube face, depth slice or array layer index.
-	 * @return {Promise<TypedArray>} A Promise that resolves with a typed array when the copy operation has finished.
+	 * @param {?(ReadbackBuffer|TypedArray)} [target=null] - The destination for the pixel data.
+	 * @return {Promise<TypedArray|ReadbackBuffer>} The supplied target or a new typed array.
 	 */
-	async copyTextureToBuffer( texture, x, y, width, height, faceIndex ) {
+	async copyTextureToBuffer( texture, x, y, width, height, faceIndex, target = null ) {
 
 		const device = this.backend.device;
 
@@ -813,12 +812,12 @@ class WebGPUTextureUtils {
 		const unpaddedBytesPerRow = width * bytesPerTexel;
 		const bytesPerRow = Math.ceil( unpaddedBytesPerRow / 256 ) * 256; // copyTextureToBuffer() requires a multiple of 256
 
-		_bufferDescriptor.size = height * bytesPerRow; // multiple of 256, so it also meets the 4-byte size alignment required by mapAsync()
-		_bufferDescriptor.usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
-
-		const readBuffer = device.createBuffer( _bufferDescriptor );
-
-		_bufferDescriptor.reset();
+		const byteLength = height * bytesPerRow;
+		const unpaddedByteLength = height * unpaddedBytesPerRow;
+		const readback = target?.isReadbackBuffer === true;
+		const packed = bytesPerRow === unpaddedBytesPerRow || height === 1;
+		const data = readback ? null : this.backend.getPixelBuffer( target, unpaddedByteLength );
+		const readBuffer = this.backend.getReadbackBuffer( readback ? target : null, byteLength, texture.name );
 
 		const encoder = device.createCommandEncoder( _commandEncoderDescriptor );
 
@@ -843,28 +842,56 @@ class WebGPUTextureUtils {
 		_texelCopyBufferInfo.reset();
 		_extent3D.reset();
 
-		const typedArrayType = this._getTypedArrayType( format );
-
 		submit( device, encoder.finish() );
 
-		await readBuffer.mapAsync( GPUMapMode.READ );
+		try {
 
-		// remove the row padding so the result is tightly packed
+			await readBuffer.mapAsync( GPUMapMode.READ, 0, byteLength );
 
-		const paddedData = new Uint8Array( readBuffer.getMappedRange() );
-		const data = new Uint8Array( unpaddedBytesPerRow * height );
+			// getMappedRange() requires a size divisible by four, even for a single row.
 
-		for ( let row = 0; row < height; row ++ ) {
+			if ( readback && packed && unpaddedByteLength % 4 === 0 ) {
 
-			const offset = row * bytesPerRow;
+				target.buffer = readBuffer.getMappedRange( 0, unpaddedByteLength );
+				return target;
 
-			data.set( paddedData.subarray( offset, offset + unpaddedBytesPerRow ), row * unpaddedBytesPerRow );
+			}
+
+			const pixels = data ?? this.backend.getPixelBuffer( target, unpaddedByteLength );
+			const paddedData = new Uint8Array( readBuffer.getMappedRange( 0, byteLength ) );
+
+			if ( packed ) {
+
+				pixels.set( paddedData.subarray( 0, unpaddedByteLength ) );
+
+			} else {
+
+				for ( let row = 0; row < height; row ++ ) {
+
+					const offset = row * bytesPerRow;
+
+					pixels.set( paddedData.subarray( offset, offset + unpaddedBytesPerRow ), row * unpaddedBytesPerRow );
+
+				}
+
+			}
+
+			if ( readback ) {
+
+				target.buffer = pixels.buffer;
+				return target;
+
+			}
+
+			const typedArrayType = this._getTypedArrayType( format );
+
+			return target ?? new typedArrayType( pixels.buffer );
+
+		} finally {
+
+			if ( ! readback ) readBuffer.destroy();
 
 		}
-
-		readBuffer.destroy();
-
-		return new typedArrayType( data.buffer );
 
 	}
 

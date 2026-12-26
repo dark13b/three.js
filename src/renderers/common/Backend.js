@@ -3,7 +3,7 @@ let _color4 = null;
 
 import Color4 from './Color4.js';
 import { Vector2 } from '../../math/Vector2.js';
-import { createCanvasElement, warnOnce } from '../../utils.js';
+import { createCanvasElement, isTypedArray, warnOnce } from '../../utils.js';
 import { REVISION } from '../../constants.js';
 
 /**
@@ -355,7 +355,7 @@ class Backend {
 	destroyTexture( /*texture, isDefaultTexture*/ ) { }
 
 	/**
-	 * Returns texture data as a typed array.
+	 * Reads pixel data from a texture.
 	 *
 	 * @abstract
 	 * @async
@@ -365,9 +365,100 @@ class Backend {
 	 * @param {number} width - The width of the copy.
 	 * @param {number} height - The height of the copy.
 	 * @param {number} faceIndex - The cube face, depth slice or array layer index.
-	 * @return {Promise<TypedArray>} A Promise that resolves with a typed array when the copy operation has finished.
+	 * @param {?(ReadbackBuffer|TypedArray)} [target=null] - The destination for the pixel data.
+	 * @return {Promise<TypedArray|ReadbackBuffer>} The supplied target or a new typed array.
 	 */
-	async copyTextureToBuffer( /*texture, x, y, width, height, faceIndex*/ ) {}
+	async copyTextureToBuffer( /*texture, x, y, width, height, faceIndex, target*/ ) {}
+
+	/**
+	 * Gets the CPU storage for tightly packed pixels when a copy is required.
+	 *
+	 * @param {?(ReadbackBuffer|TypedArray)} target - The destination for the pixel data.
+	 * @param {number} byteLength - The number of pixel bytes.
+	 * @return {Uint8Array} A byte view of the destination.
+	 */
+	getPixelBuffer( target, byteLength ) {
+
+		if ( target === null ) return new Uint8Array( byteLength );
+
+		if ( target.isReadbackBuffer ) {
+
+			const data = this.get( target );
+
+			if ( data.pixels?.byteLength !== byteLength ) data.pixels = new Uint8Array( byteLength );
+
+			return data.pixels;
+
+		}
+
+		if ( ! isTypedArray( target ) || target.byteLength < byteLength ) {
+
+			throw new RangeError( `THREE.WebGPURenderer: Expected a typed array with at least ${ byteLength } bytes.` );
+
+		}
+
+		return new Uint8Array( target.buffer, target.byteOffset, byteLength );
+
+	}
+
+	/**
+	 * Reserves a readback buffer until release and tracks its storage until disposal.
+	 *
+	 * @param {ReadbackBuffer} target - The readback buffer to reserve.
+	 * @param {number} byteLength - The required capacity, including any row padding.
+	 * @return {Object} The backend data for the readback buffer.
+	 */
+	acquireReadbackBuffer( target, byteLength ) {
+
+		if ( target._mapped === true ) {
+
+			throw new Error( 'THREE.WebGPURenderer: ReadbackBuffer must be released before being used again.' );
+
+		}
+
+		if ( target.maxByteLength < byteLength ) {
+
+			throw new RangeError( `THREE.WebGPURenderer: ReadbackBuffer is too small, requires ${ byteLength } bytes.` );
+
+		}
+
+		const data = this.get( target );
+		const { info } = this.renderer;
+
+		if ( info.memoryMap.has( target ) === false ) {
+
+			info.createReadbackBuffer( target );
+
+			const release = () => {
+
+				target.buffer = null;
+				target._mapped = false;
+				data.onRelease?.();
+
+			};
+
+			const dispose = () => {
+
+				release();
+				data.onDispose?.();
+				this.delete( target );
+				info.destroyReadbackBuffer( target );
+
+				target.removeEventListener( 'release', release );
+				target.removeEventListener( 'dispose', dispose );
+
+			};
+
+			target.addEventListener( 'release', release );
+			target.addEventListener( 'dispose', dispose );
+
+		}
+
+		target._mapped = true;
+
+		return data;
+
+	}
 
 	/**
 	 * Copies data of the given source texture to the given destination texture.

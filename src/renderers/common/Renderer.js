@@ -2559,27 +2559,6 @@ class Renderer {
 	 */
 	async getArrayBufferAsync( attribute, target = null, offset = 0, count = - 1 ) {
 
-		// tally the memory for this readback buffer
-		if ( target !== null && target.isReadbackBuffer ) {
-
-			if ( this.info.memoryMap.has( target ) === false ) {
-
-				this.info.createReadbackBuffer( target );
-
-				const disposeInfo = () => {
-
-					target.removeEventListener( 'dispose', disposeInfo );
-
-					this.info.destroyReadbackBuffer( target );
-
-				};
-
-				target.addEventListener( 'dispose', disposeInfo );
-
-			}
-
-		}
-
 		if ( offset % 4 !== 0 || ( count > 0 && count % 4 !== 0 ) ) {
 
 			throw new Error( 'THREE.Renderer: "getArrayBufferAsync()" offset and count must be a multiple of 4.' );
@@ -3772,6 +3751,10 @@ class Renderer {
 	/**
 	 * Reads pixel data from the given render target.
 	 *
+	 * A {@link ReadbackBuffer} exposes tightly packed pixels in its `buffer` property until
+	 * {@link ReadbackBuffer#release} is called. Release it before reusing it. On WebGPU,
+	 * its capacity must include each row's padding to a multiple of 256 bytes.
+	 *
 	 * @async
 	 * @param {RenderTarget} renderTarget - The render target to read from.
 	 * @param {number} x - The `x` coordinate of the copy region's origin.
@@ -3782,11 +3765,12 @@ class Renderer {
 	 * @param {number} height - The height of the copy region.
 	 * @param {number} [textureIndex=0] - The texture index of a MRT render target.
 	 * @param {number} [faceIndex=0] - The cube face, depth slice or array layer index.
-	 * @return {Promise<TypedArray>} A Promise that resolves when the read has been finished. The resolve provides the read data as a typed array.
+	 * @param {?(ReadbackBuffer|TypedArray)} [target=null] - The destination for the pixel data.
+	 * @return {Promise<TypedArray|ReadbackBuffer>} The supplied target or a new typed array.
 	 */
-	async readRenderTargetPixelsAsync( renderTarget, x, y, width, height, textureIndex = 0, faceIndex = 0 ) {
+	async readRenderTargetPixelsAsync( renderTarget, x, y, width, height, textureIndex = 0, faceIndex = 0, target = null ) {
 
-		return this.backend.copyTextureToBuffer( renderTarget.textures[ textureIndex ], x, y, width, height, faceIndex );
+		return this.backend.copyTextureToBuffer( renderTarget.textures[ textureIndex ], x, y, width, height, faceIndex, target );
 
 	}
 

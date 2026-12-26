@@ -506,78 +506,7 @@ class WebGPUAttributeUtils {
 		const bufferGPU = data.buffer;
 		const byteLength = count === - 1 ? bufferGPU.size - offset : count;
 
-		let readBufferGPU;
-		if ( target !== null && target.isReadbackBuffer ) {
-
-			const readbackInfo = backend.get( target );
-
-			if ( target._mapped === true ) {
-
-				throw new Error( 'THREE.WebGPUAttributeUtils: ReadbackBuffer must be released before being used again.' );
-
-			}
-
-			target._mapped = true;
-
-			// initialize the GPU-side read copy buffer if it is not present
-			if ( readbackInfo.readBufferGPU === undefined ) {
-
-				_bufferDescriptor.label = `${ target.name }_readback`;
-				_bufferDescriptor.size = target.maxByteLength;
-				_bufferDescriptor.usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
-
-				readBufferGPU = device.createBuffer( _bufferDescriptor );
-
-				_bufferDescriptor.reset();
-
-				// release / dispose
-				const releaseCallback = () => {
-
-					target.buffer = null;
-					target._mapped = false;
-
-					readBufferGPU.unmap();
-
-				};
-
-				const disposeCallback = () => {
-
-					target.buffer = null;
-					target._mapped = false;
-
-					readBufferGPU.destroy();
-
-					backend.delete( target );
-
-					target.removeEventListener( 'release', releaseCallback );
-					target.removeEventListener( 'dispose', disposeCallback );
-
-				};
-
-				target.addEventListener( 'release', releaseCallback );
-				target.addEventListener( 'dispose', disposeCallback );
-
-				// register
-				readbackInfo.readBufferGPU = readBufferGPU;
-
-			} else {
-
-				readBufferGPU = readbackInfo.readBufferGPU;
-
-			}
-
-		} else {
-
-			// create a new temp buffer for array buffers otherwise
-			_bufferDescriptor.label = `${ attribute.name }_readback`;
-			_bufferDescriptor.size = byteLength;
-			_bufferDescriptor.usage = GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ;
-
-			readBufferGPU = device.createBuffer( _bufferDescriptor );
-
-			_bufferDescriptor.reset();
-
-		}
+		const readBufferGPU = backend.getReadbackBuffer( target?.isReadbackBuffer ? target : null, byteLength, attribute.name );
 
 		// copy the data
 		_commandEncoderDescriptor.label = `readback_encoder_${ attribute.name }`;
